@@ -414,7 +414,8 @@ def _atomic_directed_edges(polygons):
                         max(0.0, min(1.0, t)))
                     segments[j][2].append(
                         max(0.0, min(1.0, s)))
-            elif abs(_cross2(rel, edge_a)) <= 1.0e-9:
+            elif abs(_cross2(rel, edge_a)) <= 1.0e-7 * max(
+                    math.hypot(*edge_a), 1.0e-12):
                 # Collinear: split each at the other's
                 # endpoints lying within it.
                 for point, target, edge in (
@@ -478,9 +479,18 @@ def _boundary_edges(polygons):
         if reverse in counts:
             continue
         start, end = representative[edge_key]
-        middle = ((start[0] + end[0]) / 2.0,
-                  (start[1] + end[1]) / 2.0)
-        if any(_point_strictly_in_polygon2(middle, polygon)
+        # Sample along the edge, not only its midpoint:
+        # a near-tangent crossing of curved segmented
+        # outlines can leave a sliver edge whose midpoint
+        # sits on the other boundary while the rest of
+        # the edge is interior to the union. Any sample
+        # strictly inside another polygon marks the
+        # whole atomic edge interior.
+        samples = [(start[0] + factor * (end[0] - start[0]),
+                    start[1] + factor * (end[1] - start[1]))
+                   for factor in (0.25, 0.5, 0.75)]
+        if any(_point_strictly_in_polygon2(sample, polygon)
+               for sample in samples
                for polygon in polygons):
             continue
         boundary.append((start, end))
@@ -554,6 +564,16 @@ def _clean_loop2(loop):
             prev = cleaned[index - 1]
             point = cleaned[index]
             following = cleaned[(index + 1) % len(cleaned)]
+            # Spike: the loop runs out to a point and
+            # straight back, a sliver artifact of a
+            # near-tangent crossing. Drop both vertices.
+            if math.hypot(following[0] - prev[0],
+                          following[1] - prev[1]) <= 1.0e-9:
+                cleaned.pop(index)
+                if len(cleaned) > 3:
+                    cleaned.pop(index % len(cleaned))
+                changed = True
+                break
             edge_in = _sub2(point, prev)
             edge_out = _sub2(following, point)
             if abs(_cross2(edge_in, edge_out)) <= 1.0e-9 * max(
@@ -631,6 +651,99 @@ def _bridge_hole(outer, hole, loops):
             + [outer[i]] + outer[i + 1:])
 
 
+def _snap_polygons2(polygons, tolerance=1.0e-6):
+    """Cluster coincident/tangent vertices to one point.
+
+    Vertices closer than tolerance (transform round-off
+    on shared or tangent points) become the cluster
+    centre, and edges left degenerate by the snap are
+    dropped, so the arrangement sees exact coincidences
+    instead of near-miss slivers.
+    """
+    clusters = []
+    snapped = []
+    for polygon in polygons:
+        out = []
+        for point in polygon:
+            found = None
+            for cluster in clusters:
+                if math.hypot(point[0] - cluster[0],
+                              point[1] - cluster[1]) <= tolerance:
+                    found = cluster
+                    break
+            if found is None:
+                found = [point[0], point[1], 1]
+                clusters.append(found)
+            else:
+                count = found[2]
+                found[0] = (found[0] * count + point[0]) / (count + 1)
+                found[1] = (found[1] * count + point[1]) / (count + 1)
+                found[2] = count + 1
+            out.append(found)
+        snapped.append(out)
+    result = []
+    for out in snapped:
+        polygon = []
+        for cluster in out:
+            point = (cluster[0], cluster[1])
+            if not polygon or math.hypot(
+                    point[0] - polygon[-1][0],
+                    point[1] - polygon[-1][1]) > tolerance:
+                polygon.append(point)
+        if len(polygon) > 1 and math.hypot(
+                polygon[0][0] - polygon[-1][0],
+                polygon[0][1] - polygon[-1][1]) <= tolerance:
+            polygon.pop()
+        if len(polygon) >= 3 and abs(_area2(polygon)) > 1.0e-12:
+            result.append(polygon)
+    return result
+
+
+def _split_repeated_loop2(loop, tolerance=1.0e-7):
+    """Split a loop touching itself at a vertex.
+
+    Tangent/coincident vertices can make the traced
+    outline revisit a point, which the native face
+    builder then triangulates into degenerate sliver
+    faces. Each simple sub-loop is returned on its
+    own; degenerate pieces are dropped.
+    """
+    loops = [loop]
+    result = []
+    while loops:
+        current = loops.pop()
+        seen = {}
+        split = None
+        for index, point in enumerate(current):
+            key = (round(point[0] / tolerance),
+                   round(point[1] / tolerance))
+            # Neighbouring grid cells can hold the twin.
+            twin = None
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if (key[0] + dx, key[1] + dy) in seen:
+                        cand = seen[(key[0] + dx, key[1] + dy)]
+                        other = current[cand]
+                        if math.hypot(point[0] - other[0],
+                                      point[1] - other[1]) <= tolerance:
+                            twin = cand
+                            break
+                if twin is not None:
+                    break
+            if twin is not None and index - twin >= 2:
+                split = (twin, index)
+                break
+            seen[key] = index
+        if split is None:
+            if len(current) >= 3 and abs(_area2(current)) > 1.0e-12:
+                result.append(current)
+            continue
+        first, second = split
+        loops.append(current[first:second])
+        loops.append(current[second:] + current[:first])
+    return result
+
+
 def _union_coplanar(polygons):
     """Union outline loop(s) of coplanar 2D polygons.
 
@@ -639,10 +752,42 @@ def _union_coplanar(polygons):
     removed. Returns None when tracing fails, so the
     caller can keep the original faces.
     """
-    loops = [_clean_loop2(loop)
-             for loop in _trace_loops(
-                 _boundary_edges(polygons))]
-    loops = [loop for loop in loops if len(loop) >= 3]
+    polygons = _snap_polygons2(polygons)
+    if not polygons:
+        return None
+    traced = []
+    for loop in _trace_loops(_boundary_edges(polygons)):
+        traced.extend(_split_repeated_loop2(loop))
+    loops = [_clean_loop2(loop) for loop in traced]
+    loops = [loop for loop in loops if len(loop) >= 3
+             and abs(_area2(loop)) > 1.0e-12]
+    if not loops:
+        return None
+    # Welding closes small enclosed gaps: overlapping
+    # curved outlines (a chain of ellipses) can enclose
+    # a tiny curvilinear void between three of them,
+    # which would otherwise survive as a small loop
+    # spliced into the outline by a slit. A hole loop
+    # under two percent of the largest region is
+    # filled; a real hole, like the frame around a
+    # volume section, is far larger and stays. A tiny
+    # positive loop inside another loop is a sliver
+    # artifact and goes too; a separate small island
+    # is kept.
+    largest = max(abs(_area2(loop)) for loop in loops)
+    kept = []
+    for index, loop in enumerate(loops):
+        area = _area2(loop)
+        if abs(area) < 0.02 * largest and len(loops) > 1:
+            if area < 0:
+                continue
+            if any(other_index != index
+                   and _point_strictly_in_polygon2(
+                       loop[0], other)
+                   for other_index, other in enumerate(loops)):
+                continue
+        kept.append(loop)
+    loops = kept
     if not loops:
         return None
     # Nesting depth: even loops bound regions, odd
@@ -762,6 +907,11 @@ def clean_faces(faces):
                         point = original
                         break
                 points.append(point)
+            # Repeated vertices here are only the slit
+            # bridging a hole (self-touching outlines
+            # were split into simple loops earlier);
+            # they must stay or the hole fills in.
+            points = _clean_polygon(points)
             if len(points) >= 3 \
                     and face_area(points) > 1.0e-12:
                 result.append((points, colour))
@@ -1233,6 +1383,18 @@ def plane_union_plane(faces_a, faces_b):
     two crossing rectangles union to exactly those
     two faces, no subdivision segments.
     """
+    combined = [(list(points), colour)
+                for points, colour in faces_a] + [
+                (list(points), colour)
+                for points, colour in faces_b]
+    planes = _unique_planes(
+        [points for points, _c in combined])
+    if len(planes) <= 1:
+        # All coplanar: union is the merged outline
+        # directly. Splitting B by every A edge plane
+        # first only manufactures sliver pieces at
+        # coincident/tangent vertices.
+        return clean_faces(combined)
     rest_b = plane_minus_plane(faces_b, faces_a)
     return clean_faces(
         [(list(points), colour)
@@ -1421,7 +1583,8 @@ def _build_group(scene, faces, segments=(), name=RESULT_NAME):
     output = Mesh()
     made = 0
     for points, colour in faces:
-        if len(points) < 3:
+        points = _clean_polygon(list(points))
+        if len(points) < 3 or face_area(points) <= 1.0e-12:
             continue
         try:
             before = len(output.faces)
