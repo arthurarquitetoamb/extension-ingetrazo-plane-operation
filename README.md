@@ -2,7 +2,7 @@
 
 An IngeTrazo plugin for operations between plane groups and volumes: a group of planes with a volume, a plane with a volume, and a plane with a plane, besides the usual volume with volume. Slicing a terrain or an organic bench with planes is the typical use: the planes cut, the volume answers.
 
-<img width="796" height="390" alt="Op" src="https://github.com/user-attachments/assets/f1c963bf-4268-4169-9b32-0cfba2bcfa41" />
+<img width="3840" height="2716" alt="Op" src="https://github.com/user-attachments/assets/4d86f79d-4d50-4c28-ab52-331dd086504b" />
 
 
 ## Use
