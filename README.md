@@ -1,7 +1,7 @@
 # Plane Operation
 
 An IngeTrazo plugin for operations between plane groups and volumes: a group of planes with a volume, a plane with a volume, and a plane with a plane, besides the usual volume with volume. Slicing a terrain or an organic bench with planes is the typical use: the planes cut, the volume answers.
-<img width="3840" height="2267" alt="Op" src="https://github.com/user-attachments/assets/24c389fc-1f05-4af9-a609-d047f11ac1e8" />
+<img width="2400" height="1800" alt="plane_operation_terrain_only" src="https://github.com/user-attachments/assets/fb61b2f2-296e-4c84-96b4-71513b5ab2b5" />
 ## Use
 
 1. Select a group or faces and click **Capture A**.
